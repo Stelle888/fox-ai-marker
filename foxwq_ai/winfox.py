@@ -18,6 +18,71 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PW_RENDERFULLCONTENT = 2
 
 
+class _BMIH(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wt.DWORD),
+        ("biWidth", wt.LONG),
+        ("biHeight", wt.LONG),
+        ("biPlanes", wt.WORD),
+        ("biBitCount", wt.WORD),
+        ("biCompression", wt.DWORD),
+        ("biSizeImage", wt.DWORD),
+        ("biXPelsPerMeter", wt.LONG),
+        ("biYPelsPerMeter", wt.LONG),
+        ("biClrUsed", wt.DWORD),
+        ("biClrImportant", wt.DWORD),
+    ]
+
+
+# --------------------------------------------------------------------------
+# 64 位句柄：ctypes 默认把返回值当 c_long(32 位)。
+# GDI 的 HDC / HBITMAP 在 64 位进程里是指针，截断后 BitBlt、GetDIBits 会
+# 静默失败——快路径于是永远抓不到图，还查不出原因。这里一次性声明清楚。
+# --------------------------------------------------------------------------
+_V = ctypes.c_void_p
+_I = ctypes.c_int
+
+user32.GetDC.restype = _V
+user32.GetDC.argtypes = [wt.HWND]
+user32.GetWindowDC.restype = _V
+user32.GetWindowDC.argtypes = [wt.HWND]
+user32.ReleaseDC.argtypes = [wt.HWND, _V]
+user32.PrintWindow.restype = wt.BOOL
+user32.PrintWindow.argtypes = [wt.HWND, _V, wt.UINT]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, _I]
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.IsWindow.argtypes = [wt.HWND]
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsIconic.argtypes = [wt.HWND]
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+user32.GetForegroundWindow.restype = wt.HWND
+user32.GetAncestor.restype = wt.HWND
+user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+user32.EnumWindows.argtypes = [ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM), wt.LPARAM]
+user32.SetProcessDPIAware.restype = wt.BOOL
+
+kernel32.OpenProcess.restype = _V
+kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+kernel32.QueryFullProcessImageNameW.argtypes = [_V, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+kernel32.CloseHandle.argtypes = [_V]
+
+gdi32.GetDeviceCaps.argtypes = [_V, _I]
+gdi32.CreateCompatibleDC.restype = _V
+gdi32.CreateCompatibleDC.argtypes = [_V]
+gdi32.CreateCompatibleBitmap.restype = _V
+gdi32.CreateCompatibleBitmap.argtypes = [_V, _I, _I]
+gdi32.SelectObject.restype = _V
+gdi32.SelectObject.argtypes = [_V, _V]
+gdi32.DeleteObject.argtypes = [_V]
+gdi32.DeleteDC.argtypes = [_V]
+gdi32.BitBlt.restype = wt.BOOL
+gdi32.BitBlt.argtypes = [_V, _I, _I, _I, _I, _V, _I, _I, wt.DWORD]
+gdi32.GetDIBits.restype = _I
+gdi32.GetDIBits.argtypes = [_V, _V, wt.UINT, wt.UINT, _V, ctypes.POINTER(_BMIH), wt.UINT]
+
+
 # --------------------------------------------------------------------------
 # DPI：必须最先调用，否则所有坐标都是被 Windows 缩放过的"逻辑像素"，
 # 截图的物理像素和窗口矩形对不上，画出来的点会整体偏移。
@@ -125,7 +190,9 @@ def same_process(hwnd_a, hwnd_b):
     if not hwnd_a or not hwnd_b:
         return False
     try:
-        return _process_id(hwnd_a) == _process_id(hwnd_b)
+        a, b = _process_id(hwnd_a), _process_id(hwnd_b)
+        # 无效窗口的 PID 都是 0，不能因此认成"同一个进程"。
+        return a != 0 and a == b
     except Exception:
         return False
 
@@ -215,22 +282,6 @@ def _capture_screen(rect):
     return np.array(img.convert("RGB"))[:, :, ::-1].copy()  # RGB -> BGR
 
 
-class _BMIH(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wt.DWORD),
-        ("biWidth", wt.LONG),
-        ("biHeight", wt.LONG),
-        ("biPlanes", wt.WORD),
-        ("biBitCount", wt.WORD),
-        ("biCompression", wt.DWORD),
-        ("biSizeImage", wt.DWORD),
-        ("biXPelsPerMeter", wt.LONG),
-        ("biYPelsPerMeter", wt.LONG),
-        ("biClrUsed", wt.DWORD),
-        ("biClrImportant", wt.DWORD),
-    ]
-
-
 def capture_region(hwnd, x, y, w, h):
     """只抓窗口里的一块（BitBlt 从窗口 DC，坐标就是整窗截图坐标系）。
 
@@ -241,7 +292,6 @@ def capture_region(hwnd, x, y, w, h):
     """
     if w <= 0 or h <= 0:
         return None
-    gdi32 = ctypes.windll.gdi32
     hdc = user32.GetWindowDC(hwnd)
     if not hdc:
         return None

@@ -71,7 +71,7 @@ DEFAULTS = {
     "katago_config": _pick_cfg("analysis.cfg"),
     "max_visits": 200,             # 每手搜索深度；200 在 MX250 上约 4 秒，够稳够准
     "report_every": 0.3,           # 中间结果回报间隔（秒），写进请求才有中间结果
-    "analysis_threads": 4,
+    "request_timeout": 25,         # 请求卡死超过这么久就重问一次
     "komi": 7.5,
     "rules": "chinese",
 
@@ -100,8 +100,7 @@ DEFAULTS = {
     "overlay_hide_when_other": True,
 
     # ---------- 其它 ----------
-    "manual_mode": False,
-    "debug": False,
+    "debug": False,                # 异常时把完整堆栈写进 fox-ai.log
 }
 
 # 这些键指向文件，加载后必须校验存在性，否则回退到自动探测值
@@ -134,13 +133,17 @@ class Config:
         return self.data
 
     def _heal_paths(self):
-        """校验路径键：不存在的自动回退。文件夹搬家后依然能跑。"""
+        """失效的自动回退，有效的统一成绝对路径。
+
+        绝对路径让引擎的启动与校验都不再依赖当前工作目录；
+        写回 config.json 时才转成相对，文件夹整体搬家照样能跑。
+        """
         for key, fallback in _PATH_KEYS.items():
             val = self.data.get(key)
             if not val or not os.path.exists(str(val)):
-                good = fallback()
-                if good and os.path.exists(str(good)):
-                    self.data[key] = good
+                val = fallback()
+            if val and os.path.exists(str(val)):
+                self.data[key] = os.path.abspath(str(val))
 
     def save(self):
         # 把绝对路径转成相对项目根的路径保存，搬家不失效

@@ -6,12 +6,17 @@
 """
 
 import ctypes
+import ctypes.wintypes as wt
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 user32 = ctypes.windll.user32
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+user32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
@@ -70,12 +75,30 @@ class BoardOverlay(QWidget):
         if self.geometry().getRect() != target:
             self.setGeometry(*target)
             self.update()
+        self._fit_physical(l, t, w, h)
         self.raise_()
         hwnd = int(self.winId())
         ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         want = ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
         if ex != want:
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, want)
+
+    def _fit_physical(self, _l, _t, w, _h):
+        """多屏缩放不一致时，Qt 用的 dpr 未必等于我们猜的那个。
+        读一次原生窗口的真实矩形，按实测比例把几何钉准（一次就收敛）。
+        """
+        r = wt.RECT()
+        if not user32.GetWindowRect(int(self.winId()), ctypes.byref(r)):
+            return
+        got = r.right - r.left
+        if got <= 0 or abs(got - w) <= 2:
+            return
+        k = got / float(w)
+        if not 0.5 < k < 2.0:
+            return
+        g = self.geometry().getRect()
+        self.setGeometry(g[0], g[1], int(round(g[2] / k)), int(round(g[3] / k)))
+        self.update()
 
     def _keep_top(self):
         if self.isVisible() and self.phys_rect:
@@ -103,6 +126,9 @@ class BoardOverlay(QWidget):
         return area
 
     def set_state(self, grid, candidates, status_text=""):
+        # 从后台切回来时把标注层请回来（内容没变也要露面）。
+        if not self.isVisible() and self.phys_rect:
+            self.place(self.phys_rect)
         cands = list(candidates or [])
         if self.grid == grid and self.candidates == cands and self.status_text == status_text:
             return

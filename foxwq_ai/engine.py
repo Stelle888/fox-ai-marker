@@ -96,6 +96,7 @@ class KataGoEngine:
         self.last_error = ""
         self.lock = threading.RLock()
         self.results = {}          # id -> AnalysisResult（只留最近几个）
+        self._sent = {}            # id -> 发出时刻，用来发现卡死的请求
         self._cancelled = set()
         self._seq = 0
         self._gen = 0              # 每收到一条有效结果就 +1，app 用它判断是否要重画
@@ -141,6 +142,10 @@ class KataGoEngine:
     def stop(self):
         self.alive = False
         self.ready = False
+        with self.lock:
+            self.results.clear()
+            self._sent.clear()
+            self._cancelled.clear()
         if self.proc:
             try:
                 if self.proc.stdin:
@@ -179,8 +184,11 @@ class KataGoEngine:
             if not line:
                 continue
             if line[0] != "{":
-                # 引擎的非 JSON 启动横幅出现即视为已就绪
-                self.ready = True
+                # 横幅里的就绪标志才算数；报错行不能把界面骗成"引擎就绪"。
+                low = line.lower()
+                if any(k in low for k in ("ready", "begin", "loaded", "started")) \
+                        and not any(k in low for k in ("error", "failed", "uncaught")):
+                    self.ready = True
                 continue
             try:
                 obj = json.loads(line)
@@ -311,7 +319,25 @@ class KataGoEngine:
             query["reportDuringSearchEvery"] = report
         if not self._send(query):
             return None
+        with self.lock:
+            self._sent[rid] = time.time()
+            self._trim()
         return rid
+
+    def _trim(self):
+        """只留最近几十条记录，长跑不涨内存。"""
+        if len(self._sent) > 32:
+            for k in sorted(self._sent, key=self._sent.get)[:-16]:
+                self._sent.pop(k, None)
+                self._cancelled.discard(k)
+        if len(self._cancelled) > 64:
+            self._cancelled.clear()
+
+    def age(self, rid):
+        """请求发出去多久了（秒）；没记录返回 0。"""
+        with self.lock:
+            t = self._sent.get(rid)
+        return time.time() - t if t else 0.0
 
     def cancel(self, rid):
         """让引擎停下某个请求（新局面到来时先取消旧的，省 GPU）。"""
@@ -320,6 +346,7 @@ class KataGoEngine:
         with self.lock:
             self._cancelled.add(rid)
             self.results.pop(rid, None)
+            self._sent.pop(rid, None)
         self._send({"id": rid, "action": "terminate"})
 
     def cancel_all(self):

@@ -1,7 +1,8 @@
 """一键自检：验证配置、坐标、棋盘识别、引擎单轮分析是否正常。
 
-用法： python tools\\selftest.py [--engine]
+用法： python tools\\selftest.py [--engine] [--full]
   --engine  额外启动 KataGo 跑一个真实局面（慢，约 15 秒）
+  --full    额外验证主循环、前台切换、异常保护与标注层（需要 PySide6）
 """
 
 import os
@@ -102,6 +103,76 @@ def main():
                       f"胜率 {final.candidates[0].winrate*100:.1f}%  "
                       f"{final.root_visits}v")
         eng.stop()
+
+    if "--full" in sys.argv:
+        print("== 5. 主循环健壮性 ==")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+            qt_app = QApplication.instance() or QApplication([])
+            import numpy as np
+            from foxwq_ai.app import FoxAdvisor
+            from foxwq_ai import winfox
+            from foxwq_ai.boardreader import BoardReading
+            from foxwq_ai.engine import AnalysisResult, Candidate
+
+            check("路径统一为绝对路径",
+                  all(os.path.isabs(c[k]) for k in ("katago_exe", "katago_model", "katago_config")))
+            check("无效窗口不算同进程", winfox.same_process(0x999999, 0x888888) is False)
+
+            adv = FoxAdvisor(c)
+            adv.hwnd, adv.running, adv.phys_rect = 0x1234, True, (0, 0, 900, 900)
+            adv.overlay.place((0, 0, 900, 900))
+            adv.set_panel_hwnd(0x999)
+
+            s0 = np.zeros((19, 19), dtype=np.int8)
+            adv._read_frame = lambda: BoardReading(
+                stones=s0, grid=(60., 60., 42., 42.), rect=(40, 40, 820, 820),
+                quality=.9, bg_color=None)
+            adv._revive_engine = lambda now: None
+            winfox.window_alive = lambda h: True
+            winfox.is_minimized = lambda h: False
+            winfox.get_rect = lambda h: (0, 0, 900, 900)
+
+            class FakeEngine:
+                ready = alive = True
+                last_error = ""
+                def __init__(self): self.n = 0; self.cur = None
+                def analyze(self, *a, **k): self.n += 1; self.cur = f"q{self.n}"; return self.cur
+                def cancel(self, rid): pass
+                def cancel_all(self): pass
+                def stop(self): pass
+                def age(self, rid): return 0.0
+                def stderr_tail(self, k=3): return ""
+                def latest(self, rid):
+                    if rid != self.cur: return None
+                    cd = [Candidate("D16", (3, 3), .61, 1, 120, 0, []),
+                          Candidate("Q16", (15, 3), .60, 1, 100, 1, []),
+                          Candidate("D4", (3, 15), .59, 1, 80, 2, [])]
+                    return AnalysisResult(rid, cd, .6, 200, True, 1)
+            adv.engine = FakeEngine()
+
+            fg = [0x1234]
+            winfox.foreground_hwnd = lambda: fg[0]
+            for _ in range(6): adv.tick()
+            check("一手一问", adv.engine.n == 1 and len(adv._cands) == 3)
+            fg[0] = 0x7777
+            for _ in range(3): adv.tick()
+            check("切后台自动隐藏", not adv.overlay.isVisible() and adv.engine.n == 1)
+            fg[0] = 0x1234
+            for _ in range(3): adv.tick()
+            check("切回来自动恢复且不重算", adv.overlay.isVisible() and adv.engine.n == 1)
+
+            adv._step = lambda now: (_ for _ in ()).throw(RuntimeError("模拟异常"))
+            try:
+                adv.tick(); adv.tick()
+                check("帧异常不中断主循环", adv._broken == 2)
+            except Exception as e:
+                check("帧异常不中断主循环", False, str(e))
+            del adv._step
+            adv.shutdown()
+        except Exception as e:
+            check("主循环健壮性模块", False, str(e))
 
     print()
     print(f"结果：{PASS} 通过，{FAIL} 失败")

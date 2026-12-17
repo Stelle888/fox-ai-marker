@@ -10,7 +10,7 @@ from math import sin, pi
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush, QRadialGradient
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .engine import GTP_COLS
@@ -187,18 +187,26 @@ class ControlPanel(QWidget):
         title = QLabel("野狐 · AI 标注")
         title.setFont(QFont(SANS, 10, QFont.Bold))
         title.setStyleSheet(f"color:{TEXT};")
+        small = (
+            "QPushButton{color:#69717E;border:none;background:transparent;font-size:15px;}"
+            "QPushButton:hover{color:#ECEFF2;}"
+        )
+        reset = QPushButton("↻")
+        reset.setFixedSize(22, 22)
+        reset.setCursor(Qt.PointingHandCursor)
+        reset.setToolTip("重新寻找棋盘")
+        reset.setStyleSheet(small)
+        reset.clicked.connect(self.advisor.recalibrate)
         close = QPushButton("×")
         close.setFixedSize(22, 22)
         close.setCursor(Qt.PointingHandCursor)
-        close.setStyleSheet(
-            "QPushButton{color:#69717E;border:none;background:transparent;font-size:17px;}"
-            "QPushButton:hover{color:#ECEFF2;}"
-        )
+        close.setStyleSheet(small.replace("font-size:15px", "font-size:17px"))
         close.clicked.connect(self._close)
         head.addWidget(Stone())
         head.addWidget(self.beacon)
         head.addWidget(title)
         head.addStretch(1)
+        head.addWidget(reset)
         head.addWidget(close)
         root.addLayout(head)
 
@@ -287,6 +295,21 @@ class ControlPanel(QWidget):
         if app:
             app.quit()
 
+    def _open_log(self):
+        import os
+        try:
+            os.startfile(self.advisor._log_path)
+        except Exception:
+            pass
+
+    def contextMenuEvent(self, ev):
+        menu = QMenu(self)
+        menu.addAction("重新寻找棋盘", self.advisor.recalibrate)
+        menu.addAction("打开日志", self._open_log)
+        menu.addSeparator()
+        menu.addAction("退出", self._close)
+        menu.exec(ev.globalPos())
+
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
             self._drag = ev.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -325,6 +348,9 @@ class ControlPanel(QWidget):
         bits = []
         if s["ready"]:
             bits.append("引擎就绪")
+        elif s["engine_error"]:
+            err = s["engine_error"].splitlines()[0][:46]
+            bits.append(err + ("…" if len(s["engine_error"]) > 46 else ""))
         elif s["engine_alive"]:
             bits.append("引擎加载中")
         else:

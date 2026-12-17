@@ -58,6 +58,7 @@ class FoxAdvisor(QObject):
 
         self._rid = None            # 当前这一手的请求 id
         self._analyzed = None       # 已经问过哪个局面
+        self._broken = 0            # 连续出错的帧数
         self._final = False
         self._shown = None          # 已经画过的 (局面, 点位)
         self._settle = None         # 连续几次给出同一组点
@@ -90,8 +91,10 @@ class FoxAdvisor(QObject):
 
     def _trace(self, msg):
         try:
+            stamp = time.strftime("%H:%M:%S")
             with open(self._log_path, "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+                for line in str(msg).rstrip().splitlines() or [""]:
+                    f.write(f"{stamp} {line}\n")
         except Exception:
             pass
 
@@ -149,6 +152,7 @@ class FoxAdvisor(QObject):
         self._settle_n = 0
         self._cands = []
         self._board_lost = None
+        self._broken = 0
 
     def recalibrate(self):
         self._forget_board()
@@ -161,32 +165,64 @@ class FoxAdvisor(QObject):
             return
         self._last_restart = now
         self._log("引擎不在了，重新启动…")
+        self.engine.stop()          # 收干净旧进程的线程与句柄，别留残骸
         self.engine = KataGoEngine(self.cfg, log=self._log)
         if self.engine.start():
             self._forget_board()
+            self.status = "引擎已重启，等棋盘…"
         else:
             self.status = "引擎重启失败：" + self.engine.last_error
+
+    def _focus_lost(self):
+        """野狐是不是被别的程序盖住了。点自己的面板不算切走。"""
+        if not self.cfg.get("overlay_hide_when_other", True):
+            return False
+        fg = winfox.foreground_hwnd()
+        if not fg or fg == self.hwnd or winfox.same_process(fg, self.hwnd):
+            return False
+        if self._panel_hwnd and (
+            fg == self._panel_hwnd or winfox.same_process(fg, self._panel_hwnd)
+        ):
+            return False
+        return True
 
     # ---- 每帧 ----
     def tick(self):
         self._frames += 1
         now = time.time()
+        try:
+            self._step(now)
+            self._broken = 0
+        except Exception as e:
+            # 截图、识别、绘制里任何一处抛错，都不能让定时器把程序带走。
+            self._broken += 1
+            self._trace(f"帧异常: {type(e).__name__}: {e}")
+            if self.cfg.get("debug"):
+                import traceback
+                self._trace(traceback.format_exc())
+            self.status = f"跳过一帧（{type(e).__name__}），详见 fox-ai.log"
+            if self._broken >= 30:
+                self.stop_analysis("连续出错，已停止（看 fox-ai.log）")
+        self._notify()
+
+    def _step(self, now):
         self._revive_engine(now)
         if now - self._fps_at >= 1.0:
             self._fps = self._frames / (now - self._fps_at)
             self._frames, self._fps_at = 0, now
 
         if not self.running:
-            self._notify()
             return
         if not winfox.window_alive(self.hwnd):
             self.stop_analysis("野狐窗口不见了")
-            self._notify()
             return
         if winfox.is_minimized(self.hwnd):
             self.status = "野狐已最小化"
             self.overlay.hide()
-            self._notify()
+            return
+        if self._focus_lost():
+            self.status = "野狐不在前台"
+            self.overlay.hide()
             return
 
         reading = self._read_frame()
@@ -196,15 +232,14 @@ class FoxAdvisor(QObject):
             if self._board_lost and now - self._board_lost > 1.5 and self._cands:
                 self.overlay.clear_points()
                 self._cands, self._shown = [], None
-            self._notify()
             return
 
         self._board_lost = None
+        self._broken = 0
         self._rect_hint, self._grid = reading.rect, reading.grid
-        changed = self._ingest(reading.stones)
-        self._drive(now, changed)
+        self._ingest(reading.stones)
+        self._drive(now)
         self._render()
-        self._notify()
 
     def _read_frame(self):
         """截图认盘。认过一次就只抓棋盘那一小块，快一个数量级。"""
@@ -216,8 +251,9 @@ class FoxAdvisor(QObject):
             self._grid = self._rect_hint = None
             self.overlay.place(rect)
 
-        if self._grid and self._rect_hint:
-            gx, gy, sx, sy = self._grid
+        reuse = self._grid if self.cfg.get("auto_calibrate", True) else None
+        if reuse and self._rect_hint:
+            gx, gy, sx, sy = reuse
             bx, by, bw, bh = self._rect_hint
             pad = 12
             x0, y0 = max(0, bx - pad), max(0, by - pad)
@@ -243,7 +279,7 @@ class FoxAdvisor(QObject):
             img, n=int(self.cfg["board_size"]),
             tol=int(self.cfg["color_tolerance"]),
             manual_rect=self.cfg["manual_board"],
-            hint_rect=self._rect_hint, grid=self._grid,
+            hint_rect=self._rect_hint, grid=reuse,
         )
 
     def _ingest(self, stones):
@@ -299,7 +335,7 @@ class FoxAdvisor(QObject):
     def _signature(self):
         return self.stones.tobytes() if self.stones is not None else None
 
-    def _drive(self, now, changed):
+    def _drive(self, now):
         """一手一问：落子了才发请求，答案稳了才落笔。"""
         if not self.engine.ready:
             return
@@ -307,7 +343,7 @@ class FoxAdvisor(QObject):
         if sig is None:
             return
 
-        if changed or self._analyzed != sig:
+        if self._analyzed != sig:
             if self._rid:
                 self.engine.cancel(self._rid)
             self._analyzed, self._rid = sig, None
@@ -325,6 +361,12 @@ class FoxAdvisor(QObject):
             return
 
         if not self._rid:
+            return
+        # 请求卡死（引擎假死、GPU 掉线）时别一直停在"分析中"，重问一次。
+        if not self._final and self.engine.age(self._rid) > float(self.cfg.get("request_timeout", 25)):
+            self._trace(f"请求 {self._rid} 超时，重发")
+            self.engine.cancel(self._rid)
+            self._rid = self._analyzed = None
             return
         res = self.engine.latest(self._rid)
         if not res or not res.candidates:
@@ -388,6 +430,8 @@ class FoxAdvisor(QObject):
         return {
             "status": self.status,
             "engine_msg": self.engine_msg,
+            "engine_error": self.engine.last_error,
+            "engine_tail": self.engine.stderr_tail(3),
             "engine_ready": self.engine.ready,
             "engine_alive": self.engine.alive,
             "hwnd": self.hwnd,
