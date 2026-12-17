@@ -64,6 +64,19 @@ def main():
             ok = all(int(r.stones[j, i]) == exp for i, j, exp in
                      [(3, 3, 1), (15, 3, 1), (9, 9, 2), (3, 15, 2)])
             check("黑白子判读正确", ok)
+            # 快路径给的是"局部图 + 平移后的网格"；矩形必须原样回来，
+            # 否则 _rect_hint 会每帧外扩一圈，抓图区滚到整个窗口。
+            gx, gy, sx, sy = r.grid
+            pad = 12
+            hint = (int(gx) - 30, int(gy) - 30, int(sx * 18) + 60, int(sy * 18) + 60)
+            cx, cy = hint[0] - pad, hint[1] - pad
+            sub = img[cy:cy + hint[3] + 2 * pad, cx:cx + hint[2] + 2 * pad]
+            local = (hint[0] - cx, hint[1] - cy, hint[2], hint[3])
+            grid = (gx - cx, gy - cy, sx, sy)
+            fast = read_board(sub, n=19, hint_rect=local, grid=grid)
+            check("快路径矩形不扩张", fast is not None and fast.rect == local)
+            check("快路径网格不漂移",
+                  fast is not None and all(abs(a - b) < 0.01 for a, b in zip(fast.grid, grid)))
     except Exception as e:
         check("棋盘识别模块", False, str(e))
 
@@ -180,6 +193,20 @@ def main():
             adv.status = "一句很长很长很长很长很长很长很长的状态文字"
             adv._emit_state(); qt_app.processEvents()
             check("长状态不改变面板高度", panel.height() == h0)
+
+            adv._cands = [(3, 3, "#25E29A", "62.3")]
+            adv._emit_state(); qt_app.processEvents()
+            check("单候选强度条满格", abs(panel.rows[0].strength - 1.0) < 1e-6)
+            check("行棋方徽记", panel.turn.text() in ("黑方", "白方"))
+            adv._cands = []
+            adv._emit_state(); qt_app.processEvents()
+            check("空态推荐行清空", panel.rows[0].move_text == "")
+            adv.running = False
+            adv._emit_state(); qt_app.processEvents()
+            check("待机呼吸灯不空转", not panel.beacon.timer.isActive())
+            adv.running = True
+            adv._emit_state(); qt_app.processEvents()
+            check("运行时呼吸灯才转", panel.beacon.timer.isActive())
 
             from PySide6.QtCore import QEvent
             from PySide6.QtGui import QKeyEvent

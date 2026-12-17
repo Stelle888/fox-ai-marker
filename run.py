@@ -13,12 +13,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
+from foxwq_ai import winfox
 from foxwq_ai.app import FoxAdvisor
 from foxwq_ai.config import Config
 from foxwq_ai.panel import ControlPanel
 
 
 def main():
+    # 必须在 QApplication 之前：物理像素与窗口矩形要用同一套 DPI 口径。
+    winfox.enable_dpi_awareness()
     cfg = Config()
     if not os.path.exists(cfg.path):
         cfg.save()

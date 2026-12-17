@@ -269,9 +269,12 @@ class FoxAdvisor(QObject):
             if x1 - x0 >= 120 and y1 - y0 >= 120:
                 sub = winfox.capture_region(self.hwnd, x0, y0, x1 - x0, y1 - y0)
                 if sub is not None and not winfox._looks_blank(sub):
+                    # 矩形要用"棋盘本身"平移到局部坐标，不能用局部图全幅：
+                    # 否则每命中一次，_rect_hint 就外扩一圈 padding，几帧后
+                    # 抓图区滚到整个窗口，底色估计也被棋盘外的东西带偏。
                     r = read_board(
                         sub, n=int(self.cfg["board_size"]),
-                        hint_rect=(0, 0, x1 - x0, y1 - y0),
+                        hint_rect=(bx - x0, by - y0, bw, bh),
                         grid=(gx - x0, gy - y0, sx, sy),
                     )
                     if r is not None:
@@ -429,8 +432,9 @@ class FoxAdvisor(QObject):
     def _emit_state(self):
         """只把状态算一次，交给面板。变了才刷新，别让界面跟着帧空转。"""
         s = self.snapshot()
-        key = (s["status"], s["running"], s["ready"], s["engine_error"],
-               tuple(s["cands"]), s["stones"], s["visits"], s["final"])
+        key = (s["status"], s["running"], s["ready"], s["engine_alive"],
+               s["engine_error"], tuple(s["cands"]), s["stones"],
+               s["visits"], s["final"])
         if key != self._last_state:
             self._last_state = key
             self.stateChanged.emit(s)

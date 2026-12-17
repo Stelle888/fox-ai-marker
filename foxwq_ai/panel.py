@@ -75,12 +75,17 @@ class Beacon(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._pulse)
-        self.timer.start(70)
 
     def set(self, color, breathe=False):
         c = QColor(color)
         if c != self.color or breathe != self.breathe:
             self.color, self.breathe = c, breathe
+            # 只有真的在呼吸时才让时钟转，待机时一盏灯不该耗着 CPU。
+            if breathe:
+                self.timer.start(70)
+            else:
+                self.timer.stop()
+                self.phase = 0.0
             self.update()
 
     def _pulse(self):
@@ -148,6 +153,14 @@ class Choice(QWidget):
 
     def paintEvent(self, _):
         if not self.move_text:
+            # 空态别留三行黑洞：第一行轻轻说一句，其余留白。
+            if self.index == 0:
+                p = QPainter(self)
+                p.setFont(QFont(SANS, 8))
+                p.setPen(QColor(FAINT))
+                p.drawText(QRectF(0, 0, self.width(), self.height() - 7),
+                           Qt.AlignLeft | Qt.AlignVCenter, "等待落子…")
+                p.end()
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -281,8 +294,12 @@ class ControlPanel(QWidget):
         label = QLabel("推荐")
         label.setFont(QFont(SANS, 8))
         label.setStyleSheet(f"color:{FAINT};")
+        self.turn = QLabel("")
+        self.turn.setFont(QFont(SANS, 8))
+        self.turn.setStyleSheet(f"color:{MUTED};")
         cap.addWidget(label)
         cap.addWidget(Rule(), 1)
+        cap.addWidget(self.turn)
         root.addLayout(cap)
         root.addSpacing(5)
         self.rows = [Choice(k) for k in range(3)]
@@ -309,7 +326,16 @@ class ControlPanel(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         r = self.rect().adjusted(1, 1, -1, -1)
+        p.setPen(Qt.NoPen)
         p.setBrush(QBrush(INK))
+        p.drawRoundedRect(r, 16, 16)
+        # 上缘一层几乎看不见的环境光，给玻璃一点厚度
+        glow = QLinearGradient(r.left(), r.top(), r.left(), r.top() + 96)
+        glow.setColorAt(0.0, QColor(255, 255, 255, 11))
+        glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(glow)
+        p.drawRoundedRect(r, 16, 16)
+        p.setBrush(Qt.NoBrush)
         p.setPen(QPen(EDGE, 1))
         p.drawRoundedRect(r, 16, 16)
         # 顶边一线高光，让玻璃有个来处
@@ -319,6 +345,13 @@ class ControlPanel(QWidget):
         g.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.setPen(QPen(QBrush(g), 1))
         p.drawLine(r.left() + 18, r.top() + 1, r.right() - 18, r.top() + 1)
+        # 底边一线收口，让玻璃有个落脚处
+        b = QLinearGradient(r.left(), r.bottom(), r.right(), r.bottom())
+        b.setColorAt(0.0, QColor(0, 0, 0, 0))
+        b.setColorAt(0.5, QColor(0, 0, 0, 70))
+        b.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(QPen(QBrush(b), 1))
+        p.drawLine(r.left() + 18, r.bottom() - 1, r.right() - 18, r.bottom() - 1)
         p.end()
 
     def _button_style(self, running, disabled=False):
@@ -430,14 +463,20 @@ class ControlPanel(QWidget):
             self.beacon.set(READY)
         self.status.setText(elide(s["status"], WIDTH - 34, self.status.font()))
 
+        who = "黑方" if s["player"] == "B" else "白方"
+        if self.turn.text() != who:
+            self.turn.setText(who)
+
         cands = s["cands"]
         rates = [float(c[3]) for c in cands if _is_number(c[3])]
-        lo, hi = (min(rates), max(rates)) if rates else (0.0, 1.0)
+        lo, hi = (min(rates), max(rates)) if rates else (0.0, 0.0)
+        span = hi - lo
         n = int(self.cfg["board_size"])
         for row, cand in zip(self.rows, cands):
             i, j, _color, label = cand
             v = float(label) if _is_number(label) else lo
-            strength = 0.3 + 0.7 * (v - lo) / (hi - lo + 1e-6)
+            # 只有一个候选（或三点几乎一样强）时，一选就该是满格。
+            strength = 1.0 if span < 0.05 else 0.3 + 0.7 * (v - lo) / span
             row.set_data(ij_to_gtp(i, j, n), f"{label}%", strength)
         for row in self.rows[len(cands):]:
             row.clear()
