@@ -1,103 +1,120 @@
-"""配置：默认值 + config.json 读写。
+"""配置：默认值 + config.json 读写 + 路径自愈。
 
-设计原则：开箱即用。引擎和权重优先用**项目目录里自带的**（katago/ 和 weights/），
-只有没找到时才回落到 From github\艾姆西；换皮肤 / 换权重才需要改 config.json。
+设计原则：开箱即用、搬不走坏。
+  * 引擎/权重/config 优先用项目目录里自带的（katago/、weights/、*.cfg），
+    用相对项目根的路径保存，项目文件夹整体搬家也不会失效。
+  * 加载时逐个校验路径：过期的绝对路径 / 失效文件自动回退到自动探测结果。
+    （旧版本把绝对路径写死在 config.json 里，文件夹一移动引擎就启动不了。）
 """
 
 import json
 import os
-import sys
 
-# 没有自带引擎时的回落位置（From github\艾姆西 里现成的）
-DEFAULT_EMXI_ROOT = r"D:\OneDrive\桌面\From github\艾姆西"
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+
+# 没有自带引擎时的历史回落位置（仅当项目内确实没有时使用）
+LEGACY_EMXI_ROOT = r"D:\OneDrive\桌面\From github\艾姆西"
+
+
+def _abs(rel):
+    return os.path.join(_ROOT, rel.replace("/", os.sep))
 
 
 def _pick_exe():
-    """优先用项目自带的 katago，找不到再用艾姆西那份。"""
-    local = os.path.join(_ROOT, "katago", "katago.exe")
-    if os.path.exists(local):
-        return local
-    return os.path.join(DEFAULT_EMXI_ROOT, "katago-v1.16.4-opencl-windows-x64", "katago.exe")
+    candidates = [
+        _abs("katago/katago.exe"),
+        os.path.join(LEGACY_EMXI_ROOT, "katago-v1.16.4-opencl-windows-x64", "katago.exe"),
+    ]
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return _abs("katago/katago.exe")
 
 
 def _pick_model():
-    """挑权重：tf3 > b28 > b20 > 任意。越靠前越强、越吃显存。
-
-    注意 tf3 格式需要 KataGo v1.17+（自带的是 v1.18.1）；
-    旧引擎会直接报 "network format not supported" 退出。
-    """
-    wdir = os.path.join(_ROOT, "weights")
+    """挑权重：优先项目自带的（b18 快，适合实时标注），再回落艾姆西。"""
+    wdir = _abs("weights")
+    bins = []
     if os.path.isdir(wdir):
         bins = sorted(
-            os.path.join(wdir, f)
-            for f in os.listdir(wdir)
+            os.path.join(wdir, f) for f in os.listdir(wdir)
             if f.lower().endswith(".bin.gz")
         )
-        # 只留 b18：它在 MX250 上快得多（8 秒能算 400+ visits，
-        # tf3/b28 只有几十），棋力是你实际下过之后认可的那个。
+    prefer = ("b18", "b20", "b28", "tf3")
+    for tag in prefer:
         for b in bins:
-            if "b18" in os.path.basename(b).lower():
+            if tag in os.path.basename(b).lower():
                 return b
-        if bins:
-            return bins[0]
-    return os.path.join(
-        DEFAULT_EMXI_ROOT,
-        "WEIGHTS",
-        "kata1-b20c256x2-s5303129600-d1228401921.bin.gz",
-    )
+    if bins:
+        return bins[0]
+    for rel in (
+        os.path.join(LEGACY_EMXI_ROOT, "WEIGHTS", "kata1-b20c256x2-s5303129600-d1228401921.bin.gz"),
+        os.path.join(LEGACY_EMXI_ROOT, "WEIGHTS", "kata1-b28c512nbt-s12763923712-d5805955894.bin.gz"),
+    ):
+        if os.path.exists(rel):
+            return rel
+    return os.path.join(wdir, "model.bin.gz")
+
+
+def _pick_cfg(name):
+    p = _abs(name)
+    if os.path.exists(p):
+        return p
+    return p
 
 
 DEFAULTS = {
     # ---------- 引擎 ----------
     "katago_exe": _pick_exe(),
-    # b20 比 b28 轻三倍，实时标注优先选它；想更强就换成 weights/ 里的 b28
     "katago_model": _pick_model(),
-    "katago_config": os.path.join(_ROOT, "analysis.cfg"),
-    "max_visits": 120,
-    # 每多少秒让引擎回报一次中间结果。必须写进请求，写进 analysis.cfg 无效。
-    # 调小 = 点更早出现、但会跟着搜索慢慢挪位置；调大 = 出现得晚，但一出现就比较准。
-    "report_every": 0.15,  # 每 0.15 秒回报一次中间结果（写进请求，不是 cfg）
-    "analysis_threads": 2,      # 不改 cfg 时的兜底线程数提示（真值在 analysis.cfg）
+    "katago_config": _pick_cfg("analysis.cfg"),
+    "max_visits": 200,             # 每手搜索深度；200 在 MX250 上约 4 秒，够稳够准
+    "report_every": 0.3,           # 中间结果回报间隔（秒），写进请求才有中间结果
+    "analysis_threads": 4,
     "komi": 7.5,
     "rules": "chinese",
-    "use_override_visits": True,  # 是否在 query 里覆盖 maxVisits
 
     # ---------- 野狐窗口 ----------
     "window_title_keywords": ["野狐", "foxwq", "FoxGo", "围棋", "Fox"],
     "window_process": "foxwq.exe",
-    "capture_interval_ms": 80,   # 多久看一次棋盘
-    "auto_calibrate": True,       # 自动找棋盘；失败时用手动 calibrate 值
+    "capture_interval_ms": 80,
+    "auto_calibrate": True,
 
-    # ---------- 棋盘识别 ----------
+    # ---------- 棋盘识别（适配各种 19 路棋盘/皮肤/缩放）----------
     "board_size": 19,
-    "color_tolerance": 60,        # 与棋盘底色差多少算"不是底色"（0-255）
-    "stone_black_thresh": 0.34,   # 亮度 < 底亮度-该值*底亮度 → 黑子
-    "stone_white_thresh": 0.20,   # 亮度 > 底亮度+该值*底亮度 → 白子
-    "manual_board": None,         # [x0, y0, bw, bh] 相对窗口客户区左上角的物理像素
+    "color_tolerance": 60,
+    "manual_board": None,          # [x, y, w, h] 相对窗口客户区左上角，物理像素
 
-    # ---------- 标注 ----------
-    "show_candidates": 3,         # 最多标几个点
-    "winrate_gap_1stone": 100.0,  # 几乎不再因为“差得多”而砍掉二选
-    "winrate_gap_2stone": 100.0,  # 同上：默认把三个都标出来
-    "dot_radius_ratio": 0.38,     # 点半径 = 0.38 格
-    "colors": ["#25E29A", "#FFC24A", "#5FAEFF"],  # 一选/二选/三选
-    "show_winrate_text": True,    # 点上是否写胜率
-    "show_status": False,         # 左上角那行状态小字（默认关，面板里已经能看到）
+    # ---------- 标注与收敛 ----------
+    "show_candidates": 3,
+    "winrate_gap_1stone": 100.0,   # 默认三个点都标
+    "winrate_gap_2stone": 100.0,
+    "min_display_visits": 20,      # 至少这么深才显示，避免用浅层垃圾结果刷屏
+    "settle_streak": 3,            # 同一组点连续 N 次一致才更新（防抖）
+    "dot_radius_ratio": 0.38,
+    "colors": ["#25E29A", "#FFC24A", "#5FAEFF"],
+    "show_winrate_text": True,
+    "show_status": False,
     "dot_alpha": 215,
-    "overlay_hide_when_other": True,  # 野狐不是前台时隐藏标注
+    "overlay_hide_when_other": True,
 
     # ---------- 其它 ----------
-    "manual_mode": False,         # True = 不自动连引擎，只画上次结果（调试用）
+    "manual_mode": False,
     "debug": False,
+}
+
+# 这些键指向文件，加载后必须校验存在性，否则回退到自动探测值
+_PATH_KEYS = {
+    "katago_exe": _pick_exe,
+    "katago_model": _pick_model,
+    "katago_config": lambda: _pick_cfg("analysis.cfg"),
 }
 
 
 class Config:
     def __init__(self, path=None):
-        self.path = path or os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"
-        )
+        self.path = path or _abs("config.json")
         self.data = dict(DEFAULTS)
         self.load()
 
@@ -111,13 +128,34 @@ class Config:
                         self.data[k].update(v)
                     else:
                         self.data[k] = v
-            except Exception as e:  # 配置坏了不能拖垮整个程序
+            except Exception as e:
                 print(f"[config] 读取 {self.path} 失败，用默认值：{e}")
+        self._heal_paths()
         return self.data
 
+    def _heal_paths(self):
+        """校验路径键：不存在的自动回退。文件夹搬家后依然能跑。"""
+        for key, fallback in _PATH_KEYS.items():
+            val = self.data.get(key)
+            if not val or not os.path.exists(str(val)):
+                good = fallback()
+                if good and os.path.exists(str(good)):
+                    self.data[key] = good
+
     def save(self):
+        # 把绝对路径转成相对项目根的路径保存，搬家不失效
+        out = dict(self.data)
+        for key in _PATH_KEYS:
+            val = out.get(key)
+            if val:
+                try:
+                    rel = os.path.relpath(val, _ROOT)
+                    if not rel.startswith(".."):
+                        out[key] = rel.replace(os.sep, "/")
+                except Exception:
+                    pass
         with open(self.path, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
+            json.dump(out, f, ensure_ascii=False, indent=2)
             f.write("\n")
 
     def __getitem__(self, k):
@@ -126,15 +164,15 @@ class Config:
     def __setitem__(self, k, v):
         self.data[k] = v
 
+    def get(self, k, default=None):
+        return self.data.get(k, default)
+
 
 def resource_path(*parts):
-    """脚本内资源（cfg 模板等）。"""
-    base = os.path.dirname(os.path.abspath(__file__))
+    base = _HERE
     return os.path.join(base, *parts)
 
 
 if __name__ == "__main__":
     c = Config()
     print(json.dumps(c.data, ensure_ascii=False, indent=2))
-    c.save()
-    print("已写出:", c.path)

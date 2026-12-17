@@ -1,0 +1,112 @@
+"""一键自检：验证配置、坐标、棋盘识别、引擎单轮分析是否正常。
+
+用法： python tools\\selftest.py [--engine]
+  --engine  额外启动 KataGo 跑一个真实局面（慢，约 15 秒）
+"""
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+PASS, FAIL = 0, 0
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  [OK]   {name}" + (f"  {detail}" if detail else ""))
+    else:
+        FAIL += 1
+        print(f"  [FAIL] {name}" + (f"  {detail}" if detail else ""))
+
+
+def main():
+    print("== 1. 配置与路径 ==")
+    from foxwq_ai.config import Config
+    c = Config()
+    check("引擎路径有效", os.path.exists(c["katago_exe"]), c["katago_exe"])
+    check("权重路径有效", os.path.exists(c["katago_model"]), c["katago_model"])
+    check("引擎配置有效", os.path.exists(c["katago_config"]), c["katago_config"])
+    check("棋盘路数=19", int(c["board_size"]) == 19)
+
+    print("== 2. 坐标往返（19x19）==")
+    from foxwq_ai.engine import xy_to_gtp, gtp_to_xy, GTP_COLS
+    check("GTP 列数=19", len(GTP_COLS) == 19)
+    bad = 0
+    for i in range(19):
+        for j in range(19):
+            if gtp_to_xy(xy_to_gtp(i, j, 19), 19) != (i, j):
+                bad += 1
+    check("361 点坐标往返一致", bad == 0, f"{bad} 处错误")
+
+    print("== 3. 棋盘识别（合成图）==")
+    try:
+        import numpy as np
+        import cv2
+        from foxwq_ai.boardreader import read_board
+        img = np.full((900, 900, 3), (150, 190, 215), dtype=np.uint8)
+        x0, y0, step = 60, 60, 42
+        for k in range(19):
+            cv2.line(img, (x0 + k * step, y0), (x0 + k * step, y0 + 18 * step), (70, 110, 140), 1)
+            cv2.line(img, (x0, y0 + k * step), (x0 + 18 * step, y0 + k * step), (70, 110, 140), 1)
+        for i, j, black in [(3, 3, 1), (15, 3, 1), (9, 9, 0), (3, 15, 0)]:
+            cv2.circle(img, (x0 + i * step, y0 + j * step), int(step * 0.32),
+                       (25, 25, 25) if black else (245, 245, 245), -1)
+        r = read_board(img, n=19)
+        check("识别到棋盘", r is not None)
+        if r:
+            check("网格步距准确", abs(r.grid[2] - 42) < 1.5 and abs(r.grid[3] - 42) < 1.5,
+                  f"step=({r.grid[2]:.1f},{r.grid[3]:.1f})")
+            ok = all(int(r.stones[j, i]) == exp for i, j, exp in
+                     [(3, 3, 1), (15, 3, 1), (9, 9, 2), (3, 15, 2)])
+            check("黑白子判读正确", ok)
+    except Exception as e:
+        check("棋盘识别模块", False, str(e))
+
+    if "--engine" in sys.argv:
+        print("== 4. 引擎单轮分析（真实，约 15 秒）==")
+        import time
+        import numpy as np
+        from foxwq_ai.engine import KataGoEngine
+        c.data["max_visits"] = 60
+        c.data["report_every"] = 0.2
+        eng = KataGoEngine(c)
+        check("引擎启动", eng.start(), eng.last_error)
+        t0 = time.time()
+        while not eng.ready and time.time() - t0 < 35:
+            time.sleep(0.2)
+        check("引擎就绪", eng.ready, f"{time.time()-t0:.1f}s")
+        if eng.ready:
+            stones = np.zeros((19, 19), dtype=np.int8)
+            stones[3, 3] = 1
+            rid = eng.analyze(stones, "W", visits=60)
+            check("发出请求", rid is not None)
+            final = None
+            t1 = time.time()
+            while time.time() - t1 < 25:
+                res = eng.latest(rid)
+                if res and res.candidates and res.final:
+                    final = res
+                    break
+                time.sleep(0.1)
+            check("拿到最终结果", final is not None, f"{time.time()-t1:.1f}s")
+            if final:
+                ordered = all(final.candidates[i].order <= final.candidates[i + 1].order
+                              for i in range(len(final.candidates) - 1))
+                check("候选按 order 排序", ordered)
+                check("胜率合理(0~1)", 0 <= final.candidates[0].winrate <= 1)
+                print(f"       一选 {final.candidates[0].move}  "
+                      f"胜率 {final.candidates[0].winrate*100:.1f}%  "
+                      f"{final.root_visits}v")
+        eng.stop()
+
+    print()
+    print(f"结果：{PASS} 通过，{FAIL} 失败")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,222 +1,278 @@
-"""控制面板：深色、无边框、圆角，一个按钮决定开始/停止。
+"""控制面板。
 
-刻意做小做轻：不挡棋盘，信息一眼扫完。
+漂浮在棋盘一角的小小仪表盘：不喧哗，只看一眼就懂。
+深色玻璃、柔和的呼吸灯、三颗宝石般的选择点——
+所有的修饰都为了让信息更轻，而不是更重。
 """
 
+from math import sin, pi
+
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .engine import GTP_COLS
 
-# 深色配色
-BG = QColor(24, 26, 30, 247)
-BORDER = QColor(255, 255, 255, 22)
-TXT = "#E8EAED"
-DIM = "#8B9097"
-ACCENT = "#25E29A"
-RUNNING = "#5FAEFF"
+
+# 调色板：一小撮颜色，克制地用。
+INK      = QColor(18, 21, 27, 246)   # 墨色玻璃
+HAIRLINE = QColor(255, 255, 255, 16) # 发丝般的描边
+TEXT     = "#ECEFF2"
+MUTED    = "#8992A0"
+FAINT    = "#5B6472"
+IDLE     = "#798292"
+READY    = "#3DDC97"
+ACTIVE   = "#5FAEFF"
+GEM      = ["#3DDC97", "#FFC24A", "#5FAEFF"]
+
+MONO = "Consolas"
+SANS = "Microsoft YaHei"
 
 
 def ij_to_gtp(i, j, n=19):
-    if i < 0 or j < 0:
-        return "?"
+    """把 (列, 行) 译成棋谱坐标，如 (15, 3) → Q16。"""
+    if not (0 <= i < n and 0 <= j < n):
+        return "—"
     return f"{GTP_COLS[i]}{n - j}"
 
 
-class Dot(QWidget):
-    """一个小圆点，用来做状态灯和候选色标。"""
+def gem_brush(rect, color):
+    """一颗带高光的宝石球：顶部偏亮，底部沉下去。"""
+    g = QRadialGradient(
+        rect.center().x() - rect.width() * 0.22,
+        rect.top() + rect.height() * 0.18,
+        rect.width() * 0.95,
+    )
+    c = QColor(color)
+    g.setColorAt(0.0, QColor(255, 255, 255, 235))
+    g.setColorAt(0.28, c.lighter(135))
+    g.setColorAt(0.75, c)
+    g.setColorAt(1.0, c.darker(160))
+    return QBrush(g)
 
-    def __init__(self, color="#8B9097", size=8, parent=None):
+
+class Beacon(QWidget):
+    """状态灯：待机时安静，运行时缓缓呼吸。"""
+
+    def __init__(self, size=9, parent=None):
         super().__init__(parent)
-        self._color = QColor(color)
-        self.setFixedSize(size, size)
+        self.color = QColor(IDLE)
+        self.phase = 0.0
+        self.breathe = False
+        self.setFixedSize(size + 8, size + 8)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._pulse)
+        self.timer.start(70)
 
-    def set_color(self, color):
+    def set(self, color, breathe=False):
         c = QColor(color)
-        if c != self._color:
-            self._color = c
+        if c != self.color or breathe != self.breathe:
+            self.color, self.breathe = c, breathe
             self.update()
 
-    def paintEvent(self, _ev):
+    def _pulse(self):
+        if self.breathe:
+            self.phase = (self.phase + 0.09) % (2 * pi)
+            self.update()
+
+    def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+        center = QPoint(self.width() // 2, self.height() // 2)
+        base = min(self.width(), self.height()) / 2 - 4
+        glow = 0.5 + 0.5 * sin(self.phase) if self.breathe else 0.0
+        halo = QColor(self.color)
+        halo.setAlpha(int(28 + 46 * glow))
         p.setPen(Qt.NoPen)
-        r = self.width() / 2.0
-        halo = QColor(self._color)
-        halo.setAlpha(55)
         p.setBrush(halo)
-        p.drawEllipse(QPoint(int(r), int(r)), int(r), int(r))
-        p.setBrush(self._color)
-        p.drawEllipse(QPoint(int(r), int(r)), max(1, int(r - 2)), max(1, int(r - 2)))
+        p.drawEllipse(center, base + 3 + 3 * glow, base + 3 + 3 * glow)
+        p.setBrush(self.color)
+        p.drawEllipse(center, base, base)
         p.end()
 
 
-class CandRow(QWidget):
-    """一行候选：色点 + 坐标 + 胜率。"""
+class Stone(QWidget):
+    """标题旁的一枚棋子：半黑半白，像棋盘本身。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setFixedSize(18, 18)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = self.rect().adjusted(1, 1, -1, -1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(28, 32, 39))
+        p.drawEllipse(r)
+        p.setBrush(QColor(238, 241, 244))
+        p.drawChord(r, 90 * 16, 180 * 16)
+        p.end()
+
+
+class Choice(QWidget):
+    """一行推荐：宝石点 + 坐标 + 胜率。"""
+
+    def __init__(self, index, parent=None):
+        super().__init__(parent)
+        self.index = index
+        self.visible = False
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(8)
-        self.dot = Dot("#8B9097", 9)
-        self.name = QLabel("—")
-        self.name.setStyleSheet(f"color:{TXT};")
-        f = QFont("Consolas", 11)
-        f.setBold(True)
-        self.name.setFont(f)
+        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setSpacing(9)
+        self.gem = QWidget(self)
+        self.gem.setFixedSize(10, 10)
+        self.gem.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.gem.paintEvent = self._paint_gem
+        self.move = QLabel("")
+        self.move.setFont(QFont(MONO, 12, QFont.Bold))
+        self.move.setStyleSheet(f"color:{TEXT};")
         self.win = QLabel("")
-        self.win.setStyleSheet(f"color:{DIM};")
-        self.win.setFont(QFont("Consolas", 9))
+        self.win.setFont(QFont(MONO, 9))
         self.win.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        lay.addWidget(self.dot)
-        lay.addWidget(self.name)
+        self.win.setStyleSheet(f"color:{MUTED};")
+        lay.addWidget(self.gem)
+        lay.addWidget(self.move)
         lay.addStretch(1)
         lay.addWidget(self.win)
+        self.clear()
 
-    def set_data(self, color=None, move="—", winrate=""):
-        if color:
-            self.dot.set_color(color)
-        self.dot.setVisible(bool(move))
-        self.name.setText(move)
+    def _paint_gem(self, _):
+        p = QPainter(self.gem)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(gem_brush(self.gem.rect(), GEM[self.index]))
+        p.drawEllipse(self.gem.rect().adjusted(1, 1, -1, -1))
+        p.end()
+
+    def set_data(self, move, winrate):
+        self.visible = True
+        self.gem.show()
+        self.move.setText(move)
         self.win.setText(winrate)
+        self.gem.update()
 
     def clear(self):
-        """空位：什么都不显示，但高度照占，面板就不会跳。"""
-        self.dot.setVisible(False)
-        self.name.setText("")
+        self.visible = False
+        self.gem.hide()
+        self.move.setText("")
         self.win.setText("")
 
 
 class ControlPanel(QWidget):
+    """漂浮面板本体。"""
+
     def __init__(self, advisor, cfg):
         super().__init__(None)
         self.advisor = advisor
         self.cfg = cfg
         self._drag = None
-        self._btn_running = None
+        self._running = None
 
-        self.setWindowFlags(
-            Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedWidth(272)
+        self.setFixedWidth(258)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 13, 16, 14)
+        root.setContentsMargins(18, 15, 18, 15)
         root.setSpacing(0)
 
-        # ---- 标题行 ----
         head = QHBoxLayout()
-        head.setSpacing(7)
-        self.light = Dot(DIM, 8)
+        head.setSpacing(8)
+        self.beacon = Beacon(9)
         title = QLabel("野狐 · AI 标注")
-        f = QFont("Microsoft YaHei", 10)
-        f.setBold(True)
-        title.setFont(f)
-        title.setStyleSheet(f"color:{TXT};")
-        close = QPushButton("✕")
-        close.setFixedSize(20, 20)
+        title.setFont(QFont(SANS, 10, QFont.Bold))
+        title.setStyleSheet(f"color:{TEXT};")
+        close = QPushButton("×")
+        close.setFixedSize(22, 22)
         close.setCursor(Qt.PointingHandCursor)
         close.setStyleSheet(
-            "QPushButton{color:#6B7078;border:none;background:transparent;font-size:12px;}"
-            "QPushButton:hover{color:#E8EAED;}"
+            "QPushButton{color:#69717E;border:none;background:transparent;font-size:17px;}"
+            "QPushButton:hover{color:#ECEFF2;}"
         )
         close.clicked.connect(self._close)
-        head.addWidget(self.light)
+        head.addWidget(Stone())
+        head.addWidget(self.beacon)
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(close)
         root.addLayout(head)
 
-        root.addSpacing(12)
+        root.addSpacing(15)
 
-        # ---- 主按钮 ----
         self.btn = QPushButton("开始分析")
         self.btn.setCursor(Qt.PointingHandCursor)
-        self.btn.setFixedHeight(40)
+        self.btn.setFixedHeight(42)
+        self.btn.setFont(QFont(SANS, 10, QFont.Bold))
         self.btn.clicked.connect(self._toggle)
-        self.btn.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
         root.addWidget(self.btn)
 
-        root.addSpacing(11)
+        root.addSpacing(12)
 
-        # ---- 状态 ----
-        st = QHBoxLayout()
-        st.setSpacing(6)
-        self.state_dot = Dot("#6B7078", 6)
         self.status = QLabel("准备好了，点「开始分析」")
-        self.status.setStyleSheet(f"color:{DIM};font-size:11px;")
+        self.status.setStyleSheet(f"color:{MUTED};font-size:11px;")
         self.status.setWordWrap(True)
-        # 状态文字换行会让面板忽高忽低，这里先留两行的位置
         self.status.setMinimumHeight(30)
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        st.addWidget(self.state_dot, 0, Qt.AlignTop)
-        st.addWidget(self.status, 1)
-        root.addLayout(st)
+        root.addWidget(self.status)
 
-        root.addSpacing(10)
+        root.addSpacing(8)
 
-        # ---- 推荐 ----
-        self.cap = QLabel("推荐")
-        self.cap.setStyleSheet("color:#5A5F66;font-size:10px;")
-        root.addWidget(self.cap)
-        root.addSpacing(2)
-        self.rows = [CandRow() for _ in range(3)]
-        for r in self.rows:
-            r.setFixedHeight(21)
-            root.addWidget(r)
+        cap = QLabel("推荐")
+        cap.setFont(QFont(SANS, 9))
+        cap.setStyleSheet(f"color:{FAINT};")
+        root.addWidget(cap)
+        root.addSpacing(4)
+        self.rows = [Choice(k) for k in range(3)]
+        for row in self.rows:
+            row.setFixedHeight(22)
+            root.addWidget(row)
 
         root.addSpacing(9)
 
-        # ---- 页脚 ----
         self.foot = QLabel("引擎加载中…")
-        self.foot.setStyleSheet("color:#4E535A;font-size:10px;")
+        self.foot.setStyleSheet(f"color:{FAINT};font-size:9px;")
         root.addWidget(self.foot)
 
-        self._apply_button_style(False)
-        self._tick = QTimer(self)
-        self._tick.setInterval(350)
-        self._tick.timeout.connect(self.refresh)
-        self._tick.start()
+        self._button_style(False)
+        self.tick = QTimer(self)
+        self.tick.setInterval(320)
+        self.tick.timeout.connect(self.refresh)
+        self.tick.start()
         self.adjustSize()
 
-    # ---------------- 外观 ----------------
-    def paintEvent(self, _ev):
+    # ---- 外观 ----
+    def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        rect = self.rect().adjusted(1, 1, -1, -1)
-        p.setBrush(BG)
-        p.setPen(QPen(BORDER, 1))
-        p.drawRoundedRect(rect, 14, 14)
+        r = self.rect().adjusted(1, 1, -1, -1)
+        p.setBrush(QBrush(INK))
+        p.setPen(QPen(HAIRLINE, 1))
+        p.drawRoundedRect(r, 15, 15)
         p.end()
 
-    def _apply_button_style(self, running):
+    def _button_style(self, running):
         if running:
             css = (
-                "QPushButton{color:#FFE2DF;border:1px solid rgba(255,130,120,120);"
-                "border-radius:9px;background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 rgba(198,72,62,190), stop:1 rgba(166,54,46,190));font-weight:600;}"
-                "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 rgba(220,88,76,215), stop:1 rgba(186,62,52,215));}"
-                "QPushButton:pressed{background:rgba(150,46,40,220);}"
+                "QPushButton{color:#FFE9E6;border:1px solid #C25A52;border-radius:10px;"
+                "background:#B8524B;}"
+                "QPushButton:hover{background:#C66159;}"
+                "QPushButton:pressed{background:#9E443E;}"
             )
         else:
             css = (
-                "QPushButton{color:#06231A;border:none;border-radius:9px;"
-                "background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 #35EBA6, stop:1 #17B87C);font-weight:600;}"
-                "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 #4AF0B2, stop:1 #1CC789);}"
-                "QPushButton:pressed{background:#14A46D;}"
+                "QPushButton{color:#04271C;border:1px solid #2FD18D;border-radius:10px;"
+                "background:#39D697;}"
+                "QPushButton:hover{background:#52E3A8;}"
+                "QPushButton:pressed{background:#2CBE80;}"
             )
         self.btn.setStyleSheet(css)
 
-    # ---------------- 交互 ----------------
+    # ---- 交互 ----
     def _toggle(self):
         if self.advisor.running:
             self.advisor.stop_analysis("已停止")
@@ -239,38 +295,32 @@ class ControlPanel(QWidget):
         if self._drag is not None and ev.buttons() & Qt.LeftButton:
             self.move(ev.globalPosition().toPoint() - self._drag)
 
-    def mouseReleaseEvent(self, _ev):
+    def mouseReleaseEvent(self, _):
         self._drag = None
 
-    # ---------------- 刷新 ----------------
+    # ---- 刷新 ----
     def refresh(self):
         s = self.advisor.snapshot()
         running = s["running"]
-        if running != self._btn_running:
-            self._btn_running = running
+        if running != self._running:
+            self._running = running
             self.btn.setText("停止分析" if running else "开始分析")
-            self._apply_button_style(running)
+            self._button_style(running)
 
         if not s["ready"]:
-            self.light.set_color("#6B7078")
-            self.state_dot.set_color("#6B7078")
+            self.beacon.set(IDLE)
         elif running:
-            self.light.set_color(RUNNING)
-            self.state_dot.set_color(RUNNING)
+            self.beacon.set(ACTIVE, breathe=True)
         else:
-            self.light.set_color(ACCENT)
-            self.state_dot.set_color("#6B7078")
+            self.beacon.set(READY)
         self.status.setText(s["status"])
 
-        n = self.cfg["board_size"]
-        cands = s["cands"]
-        # 三行始终占位，面板高度就不会在"出结果"那一瞬间跳一下
-        for k, row in enumerate(self.rows):
-            if k < len(cands):
-                i, j, color, label = cands[k]
-                row.set_data(color, ij_to_gtp(i, j, n), f"{label}%")
-            else:
-                row.clear()
+        n = int(self.cfg["board_size"])
+        for row, cand in zip(self.rows, s["cands"]):
+            i, j, _color, label = cand
+            row.set_data(ij_to_gtp(i, j, n), f"{label}%")
+        for row in self.rows[len(s["cands"]):]:
+            row.clear()
 
         bits = []
         if s["ready"]:
