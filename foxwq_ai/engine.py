@@ -154,7 +154,7 @@ class KataGoEngine:
                 pass
             try:
                 self.proc.terminate()
-                self.proc.wait(timeout=5)
+                self.proc.wait(timeout=2)
             except Exception:
                 try:
                     self.proc.kill()

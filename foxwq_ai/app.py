@@ -12,7 +12,7 @@ import os
 import time
 
 import numpy as np
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import winfox
 from .boardreader import read_board, shift_reading
@@ -33,10 +33,13 @@ def choose_candidates(cands, limit, gap1, gap2):
 
 
 class FoxAdvisor(QObject):
-    def __init__(self, cfg, on_update=None):
+    """窗口的事在这里，引擎的事在它自己的线程。状态变了就发一个信号。"""
+
+    stateChanged = Signal(object)
+
+    def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
-        self.on_update = on_update or (lambda *a, **k: None)
         self.overlay = BoardOverlay(cfg)
         self.engine = KataGoEngine(cfg, log=self._log)
 
@@ -75,6 +78,7 @@ class FoxAdvisor(QObject):
         self._fps = 0.0
         self._hits = 0
         self._misses = 0
+        self._last_state = None
 
         self._log_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fox-ai.log"
@@ -111,12 +115,15 @@ class FoxAdvisor(QObject):
         self.timer.stop()
         self.overlay.hide()
         self.engine.cancel_all()
-        self.engine.stop()
+        self.engine.stop()  # 窗口已经收起，后台再慢慢收引擎
 
     def set_panel_hwnd(self, hwnd):
         self._panel_hwnd = int(hwnd or 0)
 
     def start_analysis(self):
+        if not self.engine.ready:
+            self.status = "引擎还在加载，等几秒再开始"
+            return False
         hwnd = winfox.find_window(self.cfg)
         if not hwnd:
             self.status = "没找到野狐窗口，先打开野狐并进到对局页"
@@ -203,7 +210,7 @@ class FoxAdvisor(QObject):
             self.status = f"跳过一帧（{type(e).__name__}），详见 fox-ai.log"
             if self._broken >= 30:
                 self.stop_analysis("连续出错，已停止（看 fox-ai.log）")
-        self._notify()
+        self._emit_state()
 
     def _step(self, now):
         self._revive_engine(now)
@@ -419,11 +426,14 @@ class FoxAdvisor(QObject):
         res = self.engine.latest(self._rid) if self._rid else None
         return f"{res.root_visits}v" if res and res.candidates else ""
 
-    def _notify(self):
-        try:
-            self.on_update(self)
-        except Exception:
-            pass
+    def _emit_state(self):
+        """只把状态算一次，交给面板。变了才刷新，别让界面跟着帧空转。"""
+        s = self.snapshot()
+        key = (s["status"], s["running"], s["ready"], s["engine_error"],
+               tuple(s["cands"]), s["stones"], s["visits"], s["final"])
+        if key != self._last_state:
+            self._last_state = key
+            self.stateChanged.emit(s)
 
     def snapshot(self):
         res = self.engine.latest(self._rid) if self._rid else None

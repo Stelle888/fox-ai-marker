@@ -32,12 +32,7 @@ def main():
 
     advisor = FoxAdvisor(cfg)
     panel = ControlPanel(advisor, cfg)
-    advisor.on_update = lambda _a: None  # 面板自己定时刷新，这里不用推
-
-    # 面板摆在屏幕右上角：野狐的棋盘一般在左边，这样不挡
-    scr = QGuiApplication.primaryScreen().availableGeometry()
     panel.show()
-    panel.move(scr.right() - panel.width() - 24, scr.top() + 24)
     advisor.set_panel_hwnd(int(panel.winId()))
     advisor.start()
 

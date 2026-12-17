@@ -109,6 +109,7 @@ def main():
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
             from PySide6.QtWidgets import QApplication
+            from PySide6.QtCore import Qt
             qt_app = QApplication.instance() or QApplication([])
             import numpy as np
             from foxwq_ai.app import FoxAdvisor
@@ -170,6 +171,23 @@ def main():
             except Exception as e:
                 check("帧异常不中断主循环", False, str(e))
             del adv._step
+
+            from foxwq_ai.panel import ControlPanel
+            panel = ControlPanel(adv, c)
+            check("单一状态源（无回调/无面板定时器）",
+                  not hasattr(adv, "on_update") and not hasattr(panel, "tick"))
+            h0 = panel.height()
+            adv.status = "一句很长很长很长很长很长很长很长的状态文字"
+            adv._emit_state(); qt_app.processEvents()
+            check("长状态不改变面板高度", panel.height() == h0)
+
+            from PySide6.QtCore import QEvent
+            from PySide6.QtGui import QKeyEvent
+            called = []
+            adv.recalibrate = lambda: called.append(1)
+            panel.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_R, Qt.NoModifier))
+            check("R 键重新校准", len(called) == 1)
+            panel.close()
             adv.shutdown()
         except Exception as e:
             check("主循环健壮性模块", False, str(e))
